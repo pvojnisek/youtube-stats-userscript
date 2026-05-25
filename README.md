@@ -128,7 +128,7 @@ If you're an LLM asked to fix or extend this script:
 2. **Do not add a `/player` fetch hook back.** YouTube doesn't use that endpoint on SPA navigation anymore (confirmed 2026-05-25).
 3. **Do not add `@run-at document-start`.** It's not needed and creates race condition concerns.
 4. **Do not use `element.innerHTML = ...` or `document.write`.** YouTube enforces a Trusted Types CSP that silently rejects HTML string assignment. The script crashes without a console error if you do. Always build DOM with `createElement` + `textContent` + `appendChild` (see the `el()` helper at the top of the script). Inline `style.background = color` etc. is fine — only HTML strings are blocked.
-5. **Less code is better.** This is intentionally a single ~130-line file. Resist the urge to split into modules, add build steps, or add npm dependencies. If you're tempted to add tests, the probe IS the test — it verifies live behavior, which is what matters.
+5. **Less code is better.** This is intentionally a single ~220-line file. Resist the urge to split into modules, add build steps, or add npm dependencies. If you're tempted to add tests, the probe IS the test — it verifies live behavior, which is what matters.
 6. **JSON paths are the only fragile part.** Document any changes prominently in this README's "Verified scenarios" table with the date.
 
 ## Files
@@ -139,16 +139,18 @@ If you're an LLM asked to fix or extend this script:
 
 ## Debug mode (self-healing sliding window)
 
-DEBUG defaults to `false` and is computed from a **sliding window of the last 10 render outcomes** stored in `localStorage` under `yt-stats-state`.
+DEBUG defaults to `false` and is computed from a **sliding window of the last 10 render outcomes** packed into a single 10-bit integer stored in `localStorage` under `yt-stats-state`.
 
 - `1` = success (inline placement next to like button + valid data extracted)
 - `0` = failure (boot exception, navigation exception, or like-button selector failed for 4 seconds)
-- **DEBUG is ON if ANY `0` is still in the window**
+- Each new outcome is shifted into the LSB; oldest bit shifts off the MSB (mask `0x3FF`)
+- Clean state = `bits === MASK === 1023` (all 1s) → DEBUG OFF
+- **DEBUG is ON if `bits !== MASK`** (i.e. ANY 0 is still in the window)
 - After 10 consecutive successes the failure slides out → DEBUG auto-disables
 
 This means transient hiccups (network glitch, momentary DOM lag) **self-heal** after a few normal videos. A persistent bug (e.g. YouTube renamed a selector) keeps producing zeros so DEBUG stays ON, preserving diagnostic data for the next session.
 
-You'll see the history in console messages:
+You'll see the history in console messages (rendered as bit-array, oldest left → newest right):
 ```
 [YT-Stats] ⚠️ failure: like button not found within 4s — YouTube DOM may have changed
 [YT-Stats] history: [1,1,1,1,1,1,1,1,1,0] — auto-debug ON until 10 consecutive successes
@@ -159,7 +161,13 @@ You'll see the history in console messages:
 Inspect state any time:
 ```javascript
 JSON.parse(localStorage.getItem('yt-stats-state'))
-// → { history: [1, 1, 0, 1, 1, 1, 1, 1, 1, 1] }
+// → { bits: 1022 }   // 0b1111111110 → "[1,1,1,1,1,1,1,1,1,0]" (one recent failure)
+// → { bits: 1023 }   // 0b1111111111 → "[1,1,1,1,1,1,1,1,1,1]" (clean)
+```
+
+Pretty-print from console:
+```javascript
+JSON.parse(localStorage.getItem('yt-stats-state')).bits.toString(2).padStart(10, '0')
 ```
 
 Manual reset (forces clean state):
@@ -168,9 +176,9 @@ localStorage.removeItem('yt-stats-state')
 ```
 then reload.
 
-Force-trigger debug for testing:
+Force-trigger debug for testing (one recent failure):
 ```javascript
-localStorage.setItem('yt-stats-state', JSON.stringify({history:[0]}))
+localStorage.setItem('yt-stats-state', JSON.stringify({bits: 1022}))
 ```
 then reload.
 

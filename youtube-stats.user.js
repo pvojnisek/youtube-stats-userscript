@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Like/View Stats
 // @namespace    https://github.com/pvojnisek
-// @version      1.4.2
+// @version      1.4.3
 // @description  Inline like/view ratio + colored sentiment next to YouTube like button (top-left fallback)
 // @author       Peter Vojnisek
 // @match        *://www.youtube.com/*
@@ -20,6 +20,7 @@
   const OVERLAY_ID    = 'yt-stats-overlay';
   const STATE_KEY     = 'yt-stats-state';
   const WINDOW_SIZE   = 10;
+  const MASK          = (1 << WINDOW_SIZE) - 1; // 0x3FF = 1023, 10 bits set
 
   // First hit wins. Add new selectors here if YouTube changes its DOM.
   const LIKE_SELECTORS = [
@@ -37,26 +38,31 @@
   ];
 
   // ===== Self-healing debug state =====
-  // Sliding window of last N render outcomes (1 ok, 0 fail). DEBUG is ON if any 0
-  // is still in the window. Manual reset: localStorage.removeItem('yt-stats-state').
-  let state;
-  try { state = JSON.parse(localStorage.getItem(STATE_KEY)) || { history: [] }; }
-  catch (_) { state = { history: [] }; }
+  // Sliding window of last N render outcomes packed into a single integer.
+  // Each bit = one outcome (1 = ok, 0 = fail). LSB = newest, MSB = oldest in window.
+  // DEBUG is ON if any bit is 0 (i.e. bits !== MASK). Clean state = MASK (all 1s).
+  // Manual reset: localStorage.removeItem('yt-stats-state').
+  let state = { bits: MASK };
+  try {
+    const raw = JSON.parse(localStorage.getItem(STATE_KEY));
+    if (raw && typeof raw.bits === 'number') state = raw;
+  } catch (_) {}
 
-  const isDebug = () => state.history.includes(0);
+  const isDebug = () => state.bits !== MASK;
+  // Render bits as the familiar "[1,1,0,...,1]" format (oldest left, newest right).
+  const histStr = () => '[' + state.bits.toString(2).padStart(WINDOW_SIZE, '0').split('').join(',') + ']';
 
   function record(outcome, reason) {
     const wasDebug = isDebug();
-    state.history.push(outcome);
-    if (state.history.length > WINDOW_SIZE) state.history.shift();
+    state.bits = ((state.bits << 1) | outcome) & MASK;
     try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (_) {}
 
     if (outcome === 0) {
       console.warn(`[YT-Stats] ⚠️ failure: ${reason}`);
-      console.warn(`[YT-Stats] history: [${state.history.join(',')}] — auto-debug ON until ${WINDOW_SIZE} consecutive successes`);
+      console.warn(`[YT-Stats] history: ${histStr()} — auto-debug ON until ${WINDOW_SIZE} consecutive successes`);
     } else if (wasDebug) {
       // Show recovery progress while debug is on.
-      console.log(`[YT-Stats] ✓ ok — history: [${state.history.join(',')}]`);
+      console.log(`[YT-Stats] ✓ ok — history: ${histStr()}`);
       if (!isDebug()) console.info(`[YT-Stats] ✅ auto-debug DISABLED — last ${WINDOW_SIZE} renders all OK`);
     }
   }
@@ -184,7 +190,7 @@
   }
 
   // Boot
-  if (isDebug()) console.log(`[YT-Stats] booting v1.4.2 (debug ON, history: [${state.history.join(',')}])`);
+  if (isDebug()) console.log(`[YT-Stats] booting v1.4.3 (debug ON, history: ${histStr()})`);
   try { handle(window.ytInitialPlayerResponse); }
   catch (e) { recordFail('boot: ' + (e?.message || e)); console.error('[YT-Stats] boot error:', e); }
 
